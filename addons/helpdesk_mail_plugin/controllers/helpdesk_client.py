@@ -1,9 +1,148 @@
 # -*- coding: utf-8 -*-
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
-from odoo import _, http
+from urllib.parse import urlparse
+
+from odoo import _, http, tools
+from odoo.addons.iap.tools import iap_tools
+from odoo.exceptions import AccessError
 from odoo.http import request
 from odoo.tools import html2plaintext
+
+_PUBLIC_EMAIL_DOMAINS = frozenset(
+    {
+        "gmail.com",
+        "googlemail.com",
+        "hotmail.com",
+        "hotmail.es",
+        "outlook.com",
+        "outlook.es",
+        "live.com",
+        "live.es",
+        "msn.com",
+        "yahoo.com",
+        "yahoo.es",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "proton.me",
+        "protonmail.com",
+        "telefonica.net",
+        "movistar.es",
+        "orange.es",
+        "vodafone.es",
+        "gmx.com",
+        "gmx.es",
+        "aol.com",
+        "mail.com",
+        "yandex.com",
+        "zoho.com",
+    }
+)
+
+
+def _extract_corporate_domain(email):
+    normalized = tools.email_normalize(email or "")
+    if not normalized:
+        return False
+    domain = (tools.email_domain_extract(normalized) or "").strip().lower()
+    if not domain:
+        return False
+    if (
+        domain in _PUBLIC_EMAIL_DOMAINS
+        or domain in getattr(iap_tools, "_MAIL_PROVIDERS", ())
+        or domain in getattr(iap_tools, "_MAIL_DOMAIN_BLACKLIST", ())
+    ):
+        return False
+    return domain
+
+
+def _normalize_website_host(website):
+    raw = (website or "").strip().lower()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    host = (urlparse(raw).hostname or "").strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def find_company_by_email_domain(env, email):
+    """Resolve an active company (res.partner with is_company=True) from a corporate email domain."""
+    Partner = env["res.partner"]
+    domain = _extract_corporate_domain(email)
+    if not domain:
+        return Partner
+
+    # 1. Company whose own email matches @domain
+    company = Partner.search(
+        [
+            ("is_company", "=", True),
+            ("active", "=", True),
+            "|",
+            ("email_normalized", "=ilike", f"%@{domain}"),
+            ("email", "=ilike", f"%@{domain}"),
+        ],
+        order="customer_rank desc, id asc",
+        limit=1,
+    )
+    if company:
+        return company
+
+    # 2. Company whose website host matches domain (exact host or subdomain)
+    website_candidates = Partner.search(
+        [
+            ("is_company", "=", True),
+            ("active", "=", True),
+            ("website", "ilike", domain),
+        ],
+        order="customer_rank desc, id asc",
+        limit=20,
+    )
+    for candidate in website_candidates:
+        host = _normalize_website_host(candidate.website)
+        if host and (host == domain or host.endswith(f".{domain}")):
+            return candidate
+
+    # 3. Sibling contact with @domain already linked to an active company
+    sibling = Partner.search(
+        [
+            ("is_company", "=", False),
+            ("parent_id.is_company", "=", True),
+            ("parent_id.active", "=", True),
+            "|",
+            ("email_normalized", "=ilike", f"%@{domain}"),
+            ("email", "=ilike", f"%@{domain}"),
+        ],
+        order="id asc",
+        limit=1,
+    )
+    if sibling and sibling.parent_id:
+        return sibling.parent_id
+
+    return Partner
+
+
+def resolve_ticket_company_for_partner(env, partner, link_parent=True):
+    """Return the company (is_company=True) for a partner, falling back to email-domain matching."""
+    Partner = env["res.partner"]
+    if not partner:
+        return Partner
+    if partner.is_company:
+        return partner
+    if partner.parent_id and partner.parent_id.is_company:
+        return partner.parent_id
+
+    company = find_company_by_email_domain(env, partner.email_normalized or partner.email)
+    if company and link_parent and not partner.parent_id:
+        try:
+            partner.check_access("write")
+            partner.write({"parent_id": company.id})
+        except AccessError:
+            pass
+    return company
 
 
 class HelpdeskClient(http.Controller):
@@ -16,7 +155,7 @@ class HelpdeskClient(http.Controller):
 
     def _prepare_ticket_values(self, partner, email_subject, email_body, team=False):
         channel = request.env.ref('helpdesk_mgmt.helpdesk_ticket_channel_email', raise_if_not_found=False)
-        commercial_partner = partner.commercial_partner_id or partner
+        company_partner = resolve_ticket_company_for_partner(request.env, partner, link_parent=True)
         subject = html2plaintext(email_subject or '').strip() or _('Ticket for %s', partner.name)
         values = {
             'name': subject,
@@ -26,10 +165,10 @@ class HelpdeskClient(http.Controller):
             'partner_email': partner.email,
         }
         if partner.is_company:
-            values['customer_id'] = commercial_partner.id
+            values['customer_id'] = partner.id
         else:
-            values['customer_id'] = commercial_partner.id
             values['partner_id'] = partner.id
+            values['customer_id'] = company_partner.id if company_partner else False
         if team:
             values['team_id'] = team.id
             if team.company_id:
@@ -76,9 +215,14 @@ class HelpdeskClient(http.Controller):
         partner_record = request.env['res.partner'].browse(partner).exists()
         if not partner_record:
             return {'tickets': []}
-        commercial_partner = partner_record.commercial_partner_id or partner_record
+        company_partner = resolve_ticket_company_for_partner(request.env, partner_record, link_parent=False)
+        domain = (
+            ['|', ('partner_id', '=', partner_record.id), ('customer_id', '=', company_partner.id)]
+            if company_partner
+            else [('partner_id', '=', partner_record.id)]
+        )
         tickets = request.env['helpdesk.ticket'].search(
-            ['|', ('partner_id', '=', partner_record.id), ('customer_id', '=', commercial_partner.id)],
+            domain,
             offset=offset,
             limit=limit,
             order='priority desc, id desc',

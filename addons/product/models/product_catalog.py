@@ -241,7 +241,7 @@ class Product(models.Model):
         "Disponible para tickets", default=True, required=True
     )
     product_mode = fields.Selection(
-        selection=[("single", "Producto unico"), ("pieces", "Por piezas")],
+        selection=[("single", "Producto completo"), ("pieces", "Por piezas")],
         string="Tipo de producto",
         default="single",
         required=True,
@@ -1619,21 +1619,8 @@ class Product(models.Model):
 
     @api.constrains("product_mode", "stock_qty")
     def _check_product_mode_qty(self):
-        for product in self:
-            if (
-                product.product_mode == "single"
-                and float_compare(
-                    product.stock_qty,
-                    1.0,
-                    precision_rounding=product._get_positive_rounding(
-                        product.uom_id.rounding
-                    ),
-                )
-                > 0
-            ):
-                raise ValidationError(
-                    _("Los productos unicos solo pueden tener una unidad en stock.")
-                )
+        # Los productos completos pueden tener múltiples unidades en stock.
+        return
 
     @api.constrains("has_imei", "imei_number")
     def _check_imei_number(self):

@@ -4,14 +4,24 @@
 from odoo.http import request
 
 from odoo.addons.mail_plugin.controllers import mail_plugin
+from .helpdesk_client import find_company_by_email_domain, resolve_ticket_company_for_partner
 
 
 class MailPluginController(mail_plugin.MailPluginController):
 
+    def _find_existing_company(self, email):
+        company = find_company_by_email_domain(request.env, email)
+        if company:
+            return company
+        return super()._find_existing_company(email)
+
     def _fetch_partner_tickets(self, partner, limit=5, offset=0):
         Ticket = request.env['helpdesk.ticket']
-        commercial_partner = partner.commercial_partner_id or partner
-        domain = ['|', ('partner_id', '=', partner.id), ('customer_id', '=', commercial_partner.id)]
+        company_partner = resolve_ticket_company_for_partner(request.env, partner, link_parent=False)
+        if company_partner:
+            domain = ['|', ('partner_id', '=', partner.id), ('customer_id', '=', company_partner.id)]
+        else:
+            domain = [('partner_id', '=', partner.id)]
         tickets = Ticket.search(domain, offset=offset, limit=limit, order='priority desc, id desc')
         return [
             {
@@ -27,6 +37,13 @@ class MailPluginController(mail_plugin.MailPluginController):
 
     def _get_contact_data(self, partner):
         contact_values = super()._get_contact_data(partner)
+
+        if partner and not partner.is_company and not partner.parent_id:
+            inferred_company = find_company_by_email_domain(
+                request.env, partner.email_normalized or partner.email
+            )
+            if inferred_company and isinstance(contact_values.get('partner'), dict):
+                contact_values['partner']['company'] = self._get_company_data(inferred_company)
 
         can_read_tickets = request.env['helpdesk.ticket'].has_access('read')
         can_create_tickets = request.env['helpdesk.ticket'].has_access('create')
