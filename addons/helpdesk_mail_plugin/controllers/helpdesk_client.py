@@ -159,7 +159,7 @@ class HelpdeskClient(http.Controller):
         subject = html2plaintext(email_subject or '').strip() or _('Ticket for %s', partner.name)
         values = {
             'name': subject,
-            'description': email_body,
+            'description': _('<p>Caso creado desde Outlook (ver correo en «Correos añadidos»).</p>'),
             'channel_id': channel.id if channel else False,
             'partner_name': partner.name,
             'partner_email': partner.email,
@@ -203,6 +203,13 @@ class HelpdeskClient(http.Controller):
         team = request.env['helpdesk.ticket.team'].browse(team_id).exists() if team_id else self._get_default_team()
         values = self._prepare_ticket_values(partner, email_subject, email_body, team=team)
         ticket = request.env['helpdesk.ticket'].with_company(values.get('company_id') or request.env.company.id).create(values)
+        if hasattr(ticket, '_append_outlook_email'):
+            ticket._append_outlook_email(
+                subject=email_subject or ticket.name,
+                body_html=email_body,
+                sender_label=partner.name,
+                sender_email=partner.email,
+            )
         return {
             'ticket_id': ticket.id,
             'name': ticket.name,
@@ -211,7 +218,7 @@ class HelpdeskClient(http.Controller):
         }
 
     @http.route('/mail_client_extension/ticket/get_by_partner_id', type='json', auth='outlook', cors='*')
-    def ticket_get_by_partner_id(self, partner, limit=5, offset=0, **kwargs):
+    def ticket_get_by_partner_id(self, partner, limit=10, offset=0, **kwargs):
         partner_record = request.env['res.partner'].browse(partner).exists()
         if not partner_record:
             return {'tickets': []}
@@ -225,14 +232,17 @@ class HelpdeskClient(http.Controller):
             domain,
             offset=offset,
             limit=limit,
-            order='priority desc, id desc',
+            order='closed asc, write_date desc, id desc',
         )
         return {
             'tickets': [
                 {
                     'ticket_id': ticket.id,
                     'number': ticket.number,
-                    'name': ticket.name,
+                    'name': (
+                        f"[{ticket.number}] {ticket.name}"
+                        + (f" ({ticket.stage_id.name})" if ticket.stage_id else "")
+                    ) if ticket.number else ticket.name,
                     'team_name': ticket.team_id.name,
                     'stage_name': ticket.stage_id.name,
                     'priority': ticket.priority,

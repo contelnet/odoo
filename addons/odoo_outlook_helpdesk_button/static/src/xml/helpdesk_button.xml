@@ -5,6 +5,73 @@
             <button t-on-click="createHelpdeskTicket" class="btn btn-primary">
                 Crear ticket
             </button>
+            <button
+                t-on-click="toggleHelpdeskAppendPanel"
+                t-attf-class="btn {{ helpdeskAppendState.open ? 'btn-dark' : 'btn-outline-primary' }}"
+            >
+                <i class="fa fa-plus-circle me-1"/>Añadir a caso
+            </button>
+        </xpath>
+        <xpath expr="//div[contains(@class, 'o_outlook_actions')]" position="after">
+            <div
+                t-if="helpdeskAppendState.open"
+                class="o_outlook_helpdesk_append mt-2 p-2 border rounded bg-light"
+                style="font-size: 12px;"
+            >
+                <div class="d-flex gap-1 mb-2">
+                    <input
+                        type="text"
+                        class="form-control form-control-sm"
+                        placeholder="Buscar por HT..., asunto o cliente"
+                        t-att-value="helpdeskAppendState.searchTerm"
+                        t-on-input="onHelpdeskSearchInput"
+                    />
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-secondary"
+                        t-on-click="searchHelpdeskTickets"
+                        title="Actualizar lista"
+                    >
+                        <i class="fa fa-refresh"/>
+                    </button>
+                </div>
+
+                <div t-if="helpdeskAppendState.loading" class="text-muted py-2 text-center">
+                    Buscando casos...
+                </div>
+
+                <div t-elif="!helpdeskAppendState.tickets.length" class="text-muted py-2 text-center">
+                    No se han encontrado casos. Escribe arriba para buscar.
+                </div>
+
+                <div t-else="" class="d-flex flex-column gap-1" style="max-height: 220px; overflow-y: auto;">
+                    <div
+                        t-foreach="helpdeskAppendState.tickets"
+                        t-as="tkt"
+                        t-key="tkt.id"
+                        class="d-flex align-items-center justify-content-between gap-2 p-2 bg-white border rounded"
+                    >
+                        <div class="text-truncate" style="min-width: 0; flex: 1 1 auto;">
+                            <div class="fw-bold text-truncate">
+                                <span t-if="tkt.number" class="text-primary me-1" t-esc="tkt.number"/>
+                                <span t-esc="tkt.name"/>
+                            </div>
+                            <div class="text-muted text-truncate" style="font-size: 11px;">
+                                <span t-esc="tkt.customer_name || 'Sin cliente'"/>
+                                <t t-if="tkt.stage_name"> · <span t-esc="tkt.stage_name"/></t>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            class="btn btn-sm btn-primary flex-shrink-0"
+                            t-att-disabled="helpdeskAppendState.submittingId === tkt.id"
+                            t-on-click="() => this.appendEmailToHelpdeskTicket(tkt.id)"
+                        >
+                            Añadir aquí
+                        </button>
+                    </div>
+                </div>
+            </div>
         </xpath>
     </t>
 </templates>

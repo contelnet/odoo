@@ -1,5 +1,6 @@
 /** @odoo-module **/
 
+import { useState } from "@odoo/owl";
 import { patch } from "@web/core/utils/patch";
 import { rpc } from "@web/core/network/rpc";
 import { _t } from "@web/core/l10n/translation";
@@ -10,6 +11,14 @@ patch(OutlookPanel.prototype, {
     setup() {
         super.setup();
         this.notification = useService("notification");
+        this.helpdeskAppendState = useState({
+            open: false,
+            loading: false,
+            submittingId: null,
+            searchTerm: "",
+            tickets: [],
+        });
+        this._helpdeskSearchTimer = null;
     },
     _getHelpdeskTicketPayload() {
         const mail = this.props?.mail || {};
@@ -53,6 +62,64 @@ patch(OutlookPanel.prototype, {
                 { type: "warning" }
             );
             window.open(this._getHelpdeskTicketFallbackUrl(payload), "_blank", "noopener");
+        }
+    },
+    async toggleHelpdeskAppendPanel() {
+        this.helpdeskAppendState.open = !this.helpdeskAppendState.open;
+        if (this.helpdeskAppendState.open) {
+            await this.searchHelpdeskTickets();
+        }
+    },
+    onHelpdeskSearchInput(ev) {
+        this.helpdeskAppendState.searchTerm = ev.target.value;
+        if (this._helpdeskSearchTimer) {
+            clearTimeout(this._helpdeskSearchTimer);
+        }
+        this._helpdeskSearchTimer = setTimeout(() => {
+            this.searchHelpdeskTickets();
+        }, 250);
+    },
+    async searchHelpdeskTickets() {
+        const payload = this._getHelpdeskTicketPayload();
+        this.helpdeskAppendState.loading = true;
+        try {
+            const tickets = await rpc("/odoo_outlook_helpdesk_button/ticket/search", {
+                search_term: this.helpdeskAppendState.searchTerm || "",
+                sender_email: payload.sender_email || "",
+                limit: 12,
+            });
+            this.helpdeskAppendState.tickets = Array.isArray(tickets) ? tickets : [];
+        } catch (error) {
+            console.error("No se pudieron buscar casos desde Outlook", error);
+            this.notification?.add(_t("No se pudieron cargar los casos."), { type: "danger" });
+        } finally {
+            this.helpdeskAppendState.loading = false;
+        }
+    },
+    async appendEmailToHelpdeskTicket(ticketId) {
+        if (!ticketId || this.helpdeskAppendState.submittingId) {
+            return;
+        }
+        const payload = this._getHelpdeskTicketPayload();
+        this.helpdeskAppendState.submittingId = ticketId;
+        try {
+            const result = await rpc("/odoo_outlook_helpdesk_button/ticket/append", {
+                ticket_id: ticketId,
+                ...payload,
+            });
+            this.helpdeskAppendState.open = false;
+            this.notification?.add(
+                _t("Correo añadido a la descripción de %s.", result?.ticket_number || result?.ticket_name || "caso"),
+                { type: "success" }
+            );
+            if (result?.url) {
+                window.open(result.url, "_blank", "noopener");
+            }
+        } catch (error) {
+            console.error("No se pudo añadir el correo al caso", error);
+            this.notification?.add(_t("Error al añadir el correo al caso."), { type: "danger" });
+        } finally {
+            this.helpdeskAppendState.submittingId = null;
         }
     },
 });
