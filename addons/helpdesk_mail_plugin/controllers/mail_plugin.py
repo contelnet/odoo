@@ -2,6 +2,7 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
 import re
+import time
 from markupsafe import Markup, escape
 
 from odoo import fields, http, tools
@@ -11,8 +12,56 @@ from odoo.tools import html2plaintext
 from odoo.addons.mail_plugin.controllers import mail_plugin
 from .helpdesk_client import find_company_by_email_domain, resolve_ticket_company_for_partner
 
+# Short-lived map (uid, partner_id) -> (ticket_id, timestamp) so clicking the envelope
+# directly from Outlook's search results logs the email into the matched ticket too.
+_SEARCH_TICKET_MAP = {}
+_SEARCH_TICKET_TTL_SECONDS = 600
+
 
 class MailPluginController(mail_plugin.MailPluginController):
+
+    @http.route('/mail_plugin/partner/search', type="json", auth="outlook", cors="*")
+    def res_partners_search(self, search_term, limit=30, **kwargs):
+        result = super().res_partners_search(search_term, limit=limit, **kwargs)
+        query = (search_term or "").strip()
+        if not query or not request.env['helpdesk.ticket'].has_access('read'):
+            return result
+
+        tickets = request.env['helpdesk.ticket'].search(
+            [
+                ('active', '=', True),
+                '|',
+                ('name', 'ilike', query),
+                ('number', 'ilike', query),
+            ],
+            order='closed asc, write_date desc, id desc',
+            limit=10,
+        )
+        if not tickets:
+            return result
+
+        now_ts = time.time()
+        # Prune stale entries
+        for k, (_tid, ts) in list(_SEARCH_TICKET_MAP.items()):
+            if now_ts - ts > _SEARCH_TICKET_TTL_SECONDS:
+                _SEARCH_TICKET_MAP.pop(k, None)
+
+        existing_partners = result.get("partners") or []
+        seen_ids = set()
+        ticket_partners = []
+        for ticket in tickets:
+            target = ticket.customer_id or ticket.partner_id
+            if not target or target.id in seen_ids:
+                continue
+            seen_ids.add(target.id)
+            _SEARCH_TICKET_MAP[(request.env.uid, target.id)] = (ticket.id, now_ts)
+            pdata = self._get_partner_data(target)
+            ticket_label = f"[{ticket.number}] {ticket.name}" if ticket.number else ticket.name
+            pdata['name'] = f"{ticket_label} ({target.name})"
+            ticket_partners.append(pdata)
+
+        merged = ticket_partners + [p for p in existing_partners if p.get('id') not in seen_ids]
+        return {"partners": merged[:limit]}
 
     def _find_existing_company(self, email):
         company = find_company_by_email_domain(request.env, email)
@@ -20,28 +69,58 @@ class MailPluginController(mail_plugin.MailPluginController):
             return company
         return super()._find_existing_company(email)
 
-    def _fetch_partner_tickets(self, partner, limit=10, offset=0):
-        Ticket = request.env['helpdesk.ticket']
-        company_partner = resolve_ticket_company_for_partner(request.env, partner, link_parent=False)
-        if company_partner:
-            domain = ['|', ('partner_id', '=', partner.id), ('customer_id', '=', company_partner.id)]
+    def _format_outlook_ticket_row(self, ticket, is_company_match=False):
+        code = f"[{ticket.number}] " if ticket.number else ""
+        if is_company_match:
+            prefix = "★ "
+            suffix = ""
         else:
-            domain = [('partner_id', '=', partner.id)]
-        tickets = Ticket.search(domain, offset=offset, limit=limit, order='closed asc, write_date desc, id desc')
-        return [
-            {
-                'ticket_id': ticket.id,
-                'number': ticket.number,
-                'name': (
-                    f"[{ticket.number}] {ticket.name}"
-                    + (f" ({ticket.stage_id.name})" if ticket.stage_id else "")
-                ) if ticket.number else ticket.name,
-                'team_name': ticket.team_id.name,
-                'stage_name': ticket.stage_id.name,
-                'priority': ticket.priority,
-            }
-            for ticket in tickets
-        ]
+            prefix = "[Reciente] "
+            suffix = f" · {ticket.customer_id.name}" if ticket.customer_id else ""
+        return {
+            'ticket_id': ticket.id,
+            'number': ticket.number,
+            'name': f"{prefix}{code}{ticket.name}{suffix}",
+            'team_name': ticket.team_id.name,
+            'stage_name': ticket.stage_id.name,
+            'priority': ticket.priority,
+        }
+
+    def _fetch_partner_tickets(self, partner=None, limit=12, offset=0):
+        Ticket = request.env['helpdesk.ticket']
+        rows = []
+        seen_ids = set()
+
+        if partner and offset == 0:
+            company_partner = resolve_ticket_company_for_partner(request.env, partner, link_parent=False)
+            if company_partner:
+                partner_domain = [('active', '=', True), '|', ('partner_id', '=', partner.id), ('customer_id', '=', company_partner.id)]
+            else:
+                partner_domain = [('active', '=', True), ('partner_id', '=', partner.id)]
+            company_tickets = Ticket.search(
+                partner_domain,
+                limit=min(5, limit),
+                order='closed asc, create_date desc, id desc',
+            )
+            for t in company_tickets:
+                seen_ids.add(t.id)
+                rows.append(self._format_outlook_ticket_row(t, is_company_match=True))
+
+        remaining = max(limit - len(rows), 0)
+        if remaining > 0:
+            recent_domain = [('active', '=', True)]
+            if seen_ids:
+                recent_domain.append(('id', 'not in', list(seen_ids)))
+            recent_tickets = Ticket.search(
+                recent_domain,
+                offset=offset,
+                limit=remaining,
+                order='closed asc, create_date desc, id desc',
+            )
+            for t in recent_tickets:
+                rows.append(self._format_outlook_ticket_row(t, is_company_match=False))
+
+        return rows
 
     def _get_contact_data(self, partner):
         contact_values = super()._get_contact_data(partner)
@@ -60,10 +139,7 @@ class MailPluginController(mail_plugin.MailPluginController):
         if not can_read_tickets:
             return contact_values
 
-        if not partner:
-            contact_values['tickets'] = []
-        else:
-            contact_values['tickets'] = self._fetch_partner_tickets(partner)
+        contact_values['tickets'] = self._fetch_partner_tickets(partner)
 
         contact_values['can_create_helpdesk_ticket'] = can_create_tickets
         contact_values['can_select_helpdesk_team'] = can_read_teams
@@ -137,9 +213,18 @@ class MailPluginController(mail_plugin.MailPluginController):
     @http.route('/mail_plugin/log_mail_content', type="json", auth="outlook", cors="*")
     def log_mail_content(self, model, res_id, message, attachments=None):
         result = super().log_mail_content(model, res_id, message, attachments=attachments)
-        if model == 'helpdesk.ticket' and res_id and message:
+        if not res_id or not message:
+            return result
+        if model == 'helpdesk.ticket':
             ticket = request.env['helpdesk.ticket'].browse(int(res_id)).exists()
             self._append_logged_mail_to_ticket_description(ticket, message)
+        elif model == 'res.partner':
+            entry = _SEARCH_TICKET_MAP.get((request.env.uid, int(res_id)))
+            if entry and (time.time() - entry[1]) <= _SEARCH_TICKET_TTL_SECONDS:
+                ticket = request.env['helpdesk.ticket'].browse(entry[0]).exists()
+                if ticket:
+                    self._append_logged_mail_to_ticket_description(ticket, message)
+                    ticket.message_post(body=Markup(message))
         return result
 
     def _mail_content_logging_models_whitelist(self):

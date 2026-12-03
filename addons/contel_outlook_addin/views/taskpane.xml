@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="taskpane_page" name="Contelnet Outlook Taskpane">
+        <t t-raw="'&lt;!DOCTYPE html&gt;'"/>
+        <html lang="es">
+            <head>
+                <meta charset="utf-8"/>
+                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <title>Contelnet Odoo</title>
+                <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js" type="text/javascript"></script>
+                <link rel="stylesheet" t-attf-href="#{base_url}/contel_outlook_addin/static/src/taskpane.css?v=#{asset_ver}"/>
+            </head>
+            <body>
+                <div id="app" t-att-data-base-url="base_url">
+                    <!-- LOGIN VIEW -->
+                    <div id="view-login" class="co-screen co-hidden">
+                        <div class="co-login-card">
+                            <div class="co-login-logo">
+                                <span class="co-logo-odoo">odoo</span>
+                                <span class="co-logo-sub">Contelnet Helpdesk</span>
+                            </div>
+                            <p class="co-login-desc">Inicia sesión con tu cuenta de Microsoft 365 o tu usuario de Odoo.</p>
+                            <button id="btn-sso-login" type="button" class="co-btn co-btn--primary co-btn--full" style="margin-bottom: 12px;">
+                                Iniciar sesión con Microsoft 365 / Odoo
+                            </button>
+                            <div style="text-align: center; font-size: 11px; color: #94a3b8; margin-bottom: 10px;">— o con usuario y contraseña —</div>
+                            <form id="login-form" class="co-form">
+                                <label class="co-label" for="login-email">Usuario / Correo</label>
+                                <input id="login-email" type="text" class="co-input" placeholder="tu@contelnet.com" autocomplete="username" required="required"/>
+                                <label class="co-label" for="login-password">Contraseña</label>
+                                <input id="login-password" type="password" class="co-input" placeholder="••••••••" autocomplete="current-password" required="required"/>
+                                <div id="login-error" class="co-alert co-alert--error co-hidden"></div>
+                                <button id="login-submit" type="submit" class="co-btn co-btn--full" style="background: #f1f5f9; color: #334155;">Entrar con contraseña</button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <!-- MAIN PANEL VIEW -->
+                    <div id="view-main" class="co-screen co-hidden">
+                        <!-- Top bar -->
+                        <div class="co-topbar">
+                            <span class="co-topbar__title">Detalles del contacto</span>
+                            <div class="co-topbar__actions">
+                                <button id="btn-toggle-search" type="button" class="co-icon-btn" title="Buscar casos por asunto o HT...">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                                </button>
+                                <button id="btn-refresh" type="button" class="co-icon-btn" title="Refrescar">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Global toast -->
+                        <div id="toast-box" class="co-toast co-hidden"></div>
+
+                        <!-- Search bar (collapsible) -->
+                        <div id="search-panel" class="co-card co-search-panel co-hidden">
+                            <div class="co-search-row">
+                                <input id="search-input" type="text" class="co-input co-input--sm" placeholder="Buscar caso por asunto, HT... o cliente"/>
+                                <button id="btn-clear-search" type="button" class="co-icon-btn" title="Cerrar búsqueda">✕</button>
+                            </div>
+                            <div id="search-results" class="co-ticket-list"></div>
+                        </div>
+
+                        <!-- Contact card -->
+                        <div class="co-card co-contact-card">
+                            <div id="contact-avatar" class="co-avatar">?</div>
+                            <div class="co-contact-info">
+                                <div id="contact-name" class="co-contact-name">Cargando correo...</div>
+                                <div id="contact-email" class="co-contact-email"></div>
+                                <div id="contact-company-pill" class="co-company-pill co-hidden"></div>
+                            </div>
+                        </div>
+
+                        <!-- Tickets section -->
+                        <div class="co-card co-tickets-card">
+                            <div class="co-section-head">
+                                <div class="co-section-title">
+                                    Tickets <span id="tickets-count" class="co-count">(0)</span>
+                                </div>
+                                <button id="btn-create-ticket" type="button" class="co-plus-btn" title="Crear nuevo caso desde este correo">
+                                    + Nuevo
+                                </button>
+                            </div>
+
+                            <!-- Toggle Empresa / Recientes -->
+                            <div class="co-toggle-group" role="tablist">
+                                <button id="tab-company" type="button" class="co-toggle-btn is-active" data-mode="company">
+                                    Empresa (<span id="count-company">0</span>)
+                                </button>
+                                <button id="tab-recent" type="button" class="co-toggle-btn" data-mode="recent">
+                                    Recientes (<span id="count-recent">0</span>)
+                                </button>
+                            </div>
+
+                            <div id="tickets-loading" class="co-empty co-hidden">Cargando tickets...</div>
+                            <div id="tickets-list" class="co-ticket-list"></div>
+                        </div>
+
+                        <!-- Company card -->
+                        <div id="company-card" class="co-card co-hidden">
+                            <div class="co-section-title co-mb-8">Información de la compañía</div>
+                            <div id="company-name" class="co-company-name"></div>
+                            <div id="company-address" class="co-company-meta"></div>
+                            <div id="company-phone" class="co-company-meta"></div>
+                            <div id="company-email" class="co-company-meta"></div>
+                        </div>
+
+                        <!-- Footer -->
+                        <div class="co-footer">
+                            <span id="logged-user" class="co-footer-user"></span>
+                            <button id="btn-logout" type="button" class="co-link-btn">Cerrar sesión</button>
+                        </div>
+                    </div>
+                </div>
+                <script t-attf-src="#{base_url}/contel_outlook_addin/static/src/taskpane.js?v=#{asset_ver}"></script>
+            </body>
+        </html>
+    </template>
+</odoo>

@@ -218,38 +218,47 @@ class HelpdeskClient(http.Controller):
         }
 
     @http.route('/mail_client_extension/ticket/get_by_partner_id', type='json', auth='outlook', cors='*')
-    def ticket_get_by_partner_id(self, partner, limit=10, offset=0, **kwargs):
-        partner_record = request.env['res.partner'].browse(partner).exists()
-        if not partner_record:
-            return {'tickets': []}
-        company_partner = resolve_ticket_company_for_partner(request.env, partner_record, link_parent=False)
-        domain = (
-            ['|', ('partner_id', '=', partner_record.id), ('customer_id', '=', company_partner.id)]
-            if company_partner
-            else [('partner_id', '=', partner_record.id)]
-        )
-        tickets = request.env['helpdesk.ticket'].search(
-            domain,
-            offset=offset,
-            limit=limit,
-            order='closed asc, write_date desc, id desc',
-        )
-        return {
-            'tickets': [
-                {
-                    'ticket_id': ticket.id,
-                    'number': ticket.number,
-                    'name': (
-                        f"[{ticket.number}] {ticket.name}"
-                        + (f" ({ticket.stage_id.name})" if ticket.stage_id else "")
-                    ) if ticket.number else ticket.name,
-                    'team_name': ticket.team_id.name,
-                    'stage_name': ticket.stage_id.name,
-                    'priority': ticket.priority,
-                }
-                for ticket in tickets
-            ]
-        }
+    def ticket_get_by_partner_id(self, partner=None, limit=12, offset=0, **kwargs):
+        Ticket = request.env['helpdesk.ticket']
+        partner_record = request.env['res.partner'].browse(partner).exists() if partner else request.env['res.partner']
+        rows = []
+        seen_ids = set()
+
+        def _fmt(t, is_company_match):
+            code = f"[{t.number}] " if t.number else ""
+            if is_company_match:
+                prefix, suffix = "★ ", ""
+            else:
+                prefix = "[Reciente] "
+                suffix = f" · {t.customer_id.name}" if t.customer_id else ""
+            return {
+                'ticket_id': t.id,
+                'number': t.number,
+                'name': f"{prefix}{code}{t.name}{suffix}",
+                'team_name': t.team_id.name,
+                'stage_name': t.stage_id.name,
+                'priority': t.priority,
+            }
+
+        if partner_record and offset == 0:
+            company_partner = resolve_ticket_company_for_partner(request.env, partner_record, link_parent=False)
+            if company_partner:
+                p_domain = [('active', '=', True), '|', ('partner_id', '=', partner_record.id), ('customer_id', '=', company_partner.id)]
+            else:
+                p_domain = [('active', '=', True), ('partner_id', '=', partner_record.id)]
+            for t in Ticket.search(p_domain, limit=min(5, limit), order='closed asc, create_date desc, id desc'):
+                seen_ids.add(t.id)
+                rows.append(_fmt(t, True))
+
+        remaining = max(limit - len(rows), 0)
+        if remaining > 0:
+            r_domain = [('active', '=', True)]
+            if seen_ids:
+                r_domain.append(('id', 'not in', list(seen_ids)))
+            for t in Ticket.search(r_domain, offset=offset, limit=remaining, order='closed asc, create_date desc, id desc'):
+                rows.append(_fmt(t, False))
+
+        return {'tickets': rows}
 
     @http.route('/mail_client_extension/ticket/open', type='http', auth='user')
     def helpdesk_ticket_open(self, ticket_id):
