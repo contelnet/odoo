@@ -57,28 +57,36 @@ Function ExtractQueryParam(url, paramName)
 End Function
 
 Function UrlDecodeUtf8(str)
-    Dim bytes(), count, i, ch, hexVal
+    Dim bytes(), count, i, ch, hexVal, code
     count = 0
-    ReDim bytes(Len(str))
+    If Len(str) = 0 Then
+        UrlDecodeUtf8 = ""
+        Exit Function
+    End If
+    ReDim bytes(Len(str) - 1)
     i = 1
     Do While i <= Len(str)
         ch = Mid(str, i, 1)
         If ch = "%" And i + 2 <= Len(str) Then
             On Error Resume Next
-            hexVal = CInt("&H" & Mid(str, i + 1, 2))
+            hexVal = CLng("&H" & Mid(str, i + 1, 2))
             If Err.Number = 0 Then
-                bytes(count) = CByte(hexVal)
+                bytes(count) = hexVal And &HFF&
                 count = count + 1
                 i = i + 3
             Else
                 Err.Clear
-                bytes(count) = CByte(Asc(ch) And &HFF)
+                code = AscW(ch)
+                If code < 0 Then code = code + 65536
+                bytes(count) = code
                 count = count + 1
                 i = i + 1
             End If
             On Error GoTo 0
         Else
-            bytes(count) = CByte(Asc(ch) And &HFF)
+            code = AscW(ch)
+            If code < 0 Then code = code + 65536
+            bytes(count) = code
             count = count + 1
             i = i + 1
         End If
@@ -87,29 +95,57 @@ Function UrlDecodeUtf8(str)
         UrlDecodeUtf8 = ""
         Exit Function
     End If
-    ReDim Preserve bytes(count - 1)
 
-    Dim xmlDoc, node, binData, stream
-    Set xmlDoc = CreateObject("MSXML2.DOMDocument.6.0")
-    Set node = xmlDoc.createElement("b")
-    node.DataType = "bin.hex"
-    Dim hexStr, j
-    hexStr = ""
-    For j = 0 To count - 1
-        hexStr = hexStr & Right("0" & Hex(bytes(j)), 2)
-    Next
-    node.Text = hexStr
-    binData = node.NodeTypedValue
-
-    Set stream = CreateObject("ADODB.Stream")
-    stream.Type = 1
-    stream.Open
-    stream.Write binData
-    stream.Position = 0
-    stream.Type = 2
-    stream.Charset = "utf-8"
-    UrlDecodeUtf8 = stream.ReadText
-    stream.Close
+    Dim res, j, b1, b2, b3, b4, cp
+    res = ""
+    j = 0
+    Do While j < count
+        b1 = bytes(j)
+        If b1 > 255 Then
+            res = res & ChrW(b1)
+            j = j + 1
+        ElseIf b1 < &H80& Then
+            res = res & ChrW(b1)
+            j = j + 1
+        ElseIf (b1 And &HE0&) = &HC0& And j + 1 < count Then
+            b2 = bytes(j + 1)
+            If b2 <= 255 And (b2 And &HC0&) = &H80& Then
+                cp = ((b1 And &H1F&) * 64) + (b2 And &H3F&)
+                res = res & ChrW(cp)
+                j = j + 2
+            Else
+                res = res & ChrW(b1)
+                j = j + 1
+            End If
+        ElseIf (b1 And &HF0&) = &HE0& And j + 2 < count Then
+            b2 = bytes(j + 1)
+            b3 = bytes(j + 2)
+            If b2 <= 255 And b3 <= 255 And (b2 And &HC0&) = &H80& And (b3 And &HC0&) = &H80& Then
+                cp = ((b1 And &H0F&) * 4096) + ((b2 And &H3F&) * 64) + (b3 And &H3F&)
+                res = res & ChrW(cp)
+                j = j + 3
+            Else
+                res = res & ChrW(b1)
+                j = j + 1
+            End If
+        ElseIf (b1 And &HF8&) = &HF0& And j + 3 < count Then
+            b2 = bytes(j + 1)
+            b3 = bytes(j + 2)
+            b4 = bytes(j + 3)
+            If b2 <= 255 And b3 <= 255 And b4 <= 255 And (b2 And &HC0&) = &H80& And (b3 And &HC0&) = &H80& And (b4 And &HC0&) = &H80& Then
+                cp = ((b1 And &H07&) * 262144) + ((b2 And &H3F&) * 4096) + ((b3 And &H3F&) * 64) + (b4 And &H3F&) - &H10000&
+                res = res & ChrW(&HD800& + Int(cp / 1024)) & ChrW(&HDC00& + (cp Mod 1024))
+                j = j + 4
+            Else
+                res = res & ChrW(b1)
+                j = j + 1
+            End If
+        Else
+            res = res & ChrW(b1)
+            j = j + 1
+        End If
+    Loop
+    UrlDecodeUtf8 = res
 End Function
 
 Function NormalizeSpaces(s)
